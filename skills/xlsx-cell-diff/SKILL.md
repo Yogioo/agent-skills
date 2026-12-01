@@ -29,10 +29,13 @@ agent-tools xlsx-cell-diff merge ... --resolve take-local|take-remote|<json>
 
 `merge` 写成功、冲突（退出码 `4`）或结构拒绝（退出码 `5`）；仍有冲突或
 行/列删除、sheet 增删、表头形状变化时不写目标文件。**行/列新增**（只有远端有、
-base 没有）归到 `inserted`：本 CLI 只报不写（退出码 `5`），要真正追加得交给
-DigitDoor 的 `LubanData/xlsx-merge.bat merge`（C#，能追加行/列并复制样式）。用户点名的一格交给 `officecli set <xlsx> <ref>
---prop value="..."`。改过源配置后提醒人跑仓库既有导表（DigitDoor：
-`LubanData/gen.bat`）；本 CLI 不导表。
+base 没有）默认自动写：新行追加到表尾（样式抄上一数据行）、新列追加到最右（`<col>` 抄邻列，
+`##var`/`##type`/`##` 表头一起带）。不想要就加 `--no-append`（退回退出码 `5`，只报不写）。
+用户点名的一格交给 `officecli set <xlsx> <ref> --prop value="..."`。改过源配置后提醒人跑
+仓库既有导表（DigitDoor：`LubanData/gen.bat`）；本 CLI 不导表。
+
+`merge` 写完会回读自检：命中格等于期望值、其余格与 local 逐格一致，任何一条不成立就以
+退出码 `5` 拒绝并且不留半个文件（先写 `*.tmp-<pid>` 再 rename）。
 
 ## 行身份（报告里的 `row` 是什么）
 

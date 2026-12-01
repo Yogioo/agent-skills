@@ -52,6 +52,7 @@ export function buildWorkbook(sheets, options = {}) {
       if (!rows.has(row)) rows.set(row, [])
       rows.get(row).push({ ...cell, col })
     }
+    const rowAttrs = sheet.rowAttrs ?? {}
     const rowXml = [...rows.keys()].sort((a, b) => a - b).map((row) => {
       const cells = rows.get(row).sort((a, b) => a.col - b.col).map((cell) => {
         const extra = cell.style ? ` s="${cell.style}"` : ''
@@ -67,7 +68,10 @@ export function buildWorkbook(sheets, options = {}) {
         }
         return `<c r="${cell.ref}" t="inlineStr"${extra}><is>${tNode(cell.text)}</is></c>`
       })
-      return `<row r="${row}">${cells.join('')}</row>`
+      const extraRowAttrs = Object.entries(rowAttrs[row] ?? {})
+        .map(([name, value]) => ` ${name}="${value}"`)
+        .join('')
+      return `<row r="${row}"${extraRowAttrs}>${cells.join('')}</row>`
     }).join('')
 
     const extras = sheet.extras ?? ''

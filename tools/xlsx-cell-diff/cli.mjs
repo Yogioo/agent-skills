@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EXIT } from '../../lib/xlsx-cell-diff/exit-codes.mjs'
@@ -7,7 +7,8 @@ import { findGitRoot, gitChangedXlsx, gitShow, listUntrackedXlsx } from '../../l
 import { maybeSpill, renderConflicts, renderDiff, renderMerge, renderStatus } from '../../lib/xlsx-cell-diff/report.mjs'
 import { alignedSheet } from '../../lib/xlsx-cell-diff/profile.mjs'
 import { displayText, loadWorkbookFromBuffer, loadWorkbookFromPath } from '../../lib/xlsx-cell-diff/xlsx-read.mjs'
-import { overlayWorkbook } from '../../lib/xlsx-cell-diff/xlsx-write.mjs'
+import { applyMerge, expectedCells, verifyMerge } from '../../lib/xlsx-cell-diff/xlsx-write.mjs'
+import { planAppends, countAppends } from '../../lib/xlsx-cell-diff/append.mjs'
 
 const DEFAULT_SOURCE_DIR = 'LubanData/Datas'
 
@@ -44,6 +45,7 @@ Output:
   --json                           machine-readable JSON
   --out <file>                     merge output path
   --resolve take-local|take-remote|<json-file>
+  --no-append                      refuse merges that add rows/columns (default: append)
   --limit <bytes>                  spill oversized reports (default 16000)
 
 Exit codes:
@@ -51,7 +53,7 @@ Exit codes:
   2 usage
   3 input / missing git object / unreadable xlsx
   4 remaining display-value conflicts
-  5 structural merge refusal
+  5 structural merge refusal (sheet/row/column removed, header shape, or failed self-check)
 `
 
 class CliError extends Error {
@@ -63,6 +65,17 @@ class CliError extends Error {
 
 function posix(path) {
   return path.split(sep).join('/')
+}
+
+function writeFileAtomic(path, buffer) {
+  const temp = `${path}.tmp-${process.pid}`
+  try {
+    writeFileSync(temp, buffer)
+    renameSync(temp, path)
+  } catch (error) {
+    if (existsSync(temp)) unlinkSync(temp)
+    throw error
+  }
 }
 
 function parseArgs(argv) {
@@ -87,6 +100,7 @@ function parseArgs(argv) {
     keys: [],
     columns: [],
     resolve: null,
+    append: true,
     limit: 16000,
     cwd: process.cwd(),
   }
@@ -156,6 +170,9 @@ function parseArgs(argv) {
         break
       case '--resolve':
         options.resolve = take(arg)
+        break
+      case '--no-append':
+        options.append = false
         break
       case '--limit':
         options.limit = Number(take(arg))
@@ -451,14 +468,12 @@ function runMerge(options) {
     filters: filtersOf(options),
     workbookName: three.workbook,
   })
-  // 行/列新增需要「插入行/列并复制样式」的写入能力；本 CLI 只做单元格 overlay，
-  // 所以这里仍然拒绝，并由 DigitDoor 的 xlsx-merge（C#）接管。
   const appended = result.inserted.rows.length || result.inserted.columns.length
-  if (result.structural.length || appended) {
+  if (result.structural.length || (appended && !options.append)) {
     return {
       payload: { workbook: three.workbook, ...result },
       text: renderConflicts([{ workbook: three.workbook, ...result }]) + (appended
-        ? '需要追加行/列：用 DigitDoor 的 LubanData/xlsx-merge.bat merge（本 CLI 不写结构变动）\n'
+        ? '--no-append：行/列新增需人工加（去掉 --no-append 可自动追加到表尾/最右）\n'
         : ''),
       code: EXIT.structural,
     }
@@ -494,6 +509,7 @@ function runMerge(options) {
       )
     }
     patches.push({
+      sheet: item.sheet,
       partName: loc.partName,
       row: loc.row,
       column: loc.column,
@@ -505,14 +521,18 @@ function runMerge(options) {
   }
 
   const outPath = resolve(options.cwd, options.out)
-  const buffer = overlayWorkbook(readFileSync(three.localPath), patches)
-  writeFileSync(outPath, buffer)
+  const appends = planAppends(three, result.inserted, options.profile)
+  const localBuffer = readFileSync(three.localPath)
+  const buffer = applyMerge(localBuffer, { patches, appends })
+  verifyMerge(localBuffer, buffer, expectedCells(patches, appends))
+  writeFileAtomic(outPath, buffer)
   const payload = {
     workbook: three.workbook,
     out: outPath,
     patched: patches.length,
     auto: result.auto.length,
     accepted,
+    appended: countAppends(appends),
   }
   return { payload, text: renderMerge(payload), code: EXIT.ok }
 }

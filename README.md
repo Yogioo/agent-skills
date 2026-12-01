@@ -34,8 +34,8 @@ CLI use, global install from a local checkout or packed tarball:
 # from the repo
 npm install -g C:\projects\agent-skills
 # or pack once and install the artifact
-npm pack            # produces yogioo-agent-tools-0.1.0.tgz
-npm install -g .\yogioo-agent-tools-0.1.0.tgz
+npm pack            # produces yogioo-agent-tools-0.2.0.tgz
+npm install -g .\yogioo-agent-tools-0.2.0.tgz
 agent-tools --help
 ```
 
@@ -43,7 +43,7 @@ Library use, add it to a project so subpath imports resolve:
 
 ```powershell
 npm install C:\projects\agent-skills               # local path
-npm install .\yogioo-agent-tools-0.1.0.tgz         # packed tarball
+npm install .\yogioo-agent-tools-0.2.0.tgz         # packed tarball
 ```
 
 ```js

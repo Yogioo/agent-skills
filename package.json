@@ -1,6 +1,6 @@
 {
   "name": "@yogioo/agent-tools",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Private local toolkit: reusable lib modules and executable CLIs for agent workflows.",
   "private": true,
   "type": "module",

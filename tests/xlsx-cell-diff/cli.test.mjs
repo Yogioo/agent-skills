@@ -484,3 +484,140 @@ test('hidden sheets are included', () => {
   const diff = capture(['diff', '--left', left, '--right', right, '--no-luban', '--json'])
   assert.equal(JSON.parse(diff.stdout).results[0].cells[0].new.text, 'new')
 })
+
+function styledDoor(rows, rowAttrs, cellStyle) {
+  const sheets = doorCells('DoorId', rows)
+  return sheets.map((sheet) => ({
+    ...sheet,
+    rowAttrs: Object.fromEntries(rows.map((_, i) => [i + 4, rowAttrs])),
+    cells: sheet.cells.map((cell) => {
+      const row = Number(/\d+$/.exec(cell.ref)[0])
+      return row >= 4 ? { ...cell, style: cellStyle } : cell
+    }),
+  }))
+}
+
+function sheetXml(path) {
+  const zip = readZip(readFileSync(path))
+  return zip.byName.get('xl/worksheets/sheet1.xml').uncompressed.toString('utf8')
+}
+
+test('merge appends a remote-only row, copying row and cell styles', () => {
+  const dir = tempDir()
+  const rows = [{ key: '1001', value: '1' }, { key: '1002', value: '2' }]
+  const base = writeWorkbook(dir, 'base.xlsx', styledDoor(rows, { ht: '20', customFormat: '1' }, '7'))
+  const local = writeWorkbook(dir, 'local.xlsx', styledDoor(rows, { ht: '20', customFormat: '1' }, '7'))
+  const remote = writeWorkbook(dir, 'remote.xlsx', styledDoor([...rows, { key: '1003', value: '3' }], {
+    ht: '20',
+    customFormat: '1',
+  }, '7'))
+
+  const out = join(dir, 'merged.xlsx')
+  const merged = capture(['merge', '--base', base, '--local', local, '--remote', remote, '--out', out])
+  assert.equal(merged.code, EXIT.ok, merged.stderr || merged.stdout)
+  assert.match(merged.stdout, /appended 1 row\(s\) and 0 column\(s\)/)
+
+  const after = loadWorkbookFromPath(out)
+  const sheet = after.sheetsByName.get('Door')
+  assert.equal(sheet.cells.get('B6').text, '1003')
+  assert.equal(sheet.cells.get('C6').text, '3')
+
+  const xml = sheetXml(out)
+  assert.match(xml, /<row r="6"[^>]*\bht="20"/)
+  assert.match(xml, /<row r="6"[^>]*\bcustomFormat="1"/)
+  assert.match(xml, /<c r="B6"[^>]*\bs="7"/)
+  assert.match(xml, /<c r="C6"[^>]*\bs="7"/)
+})
+
+test('merge appends a remote-only column with headers, values and col definition', () => {
+  const dir = tempDir()
+  const rows = [{ key: '1001', value: '1' }, { key: '1002', value: '2' }]
+  const extras = '<cols><col min="1" max="3" width="12" customWidth="1"/></cols>'
+  const withCols = (sheets) => sheets.map((sheet) => ({ ...sheet, extras }))
+  const base = writeWorkbook(dir, 'base.xlsx', withCols(doorCells('DoorId', rows)))
+  const local = writeWorkbook(dir, 'local.xlsx', withCols(doorCells('DoorId', rows)))
+  const added = doorCells('DoorId', rows)
+  added[0].cells.push(
+    { ref: 'D1', text: 'Extra' },
+    { ref: 'D2', text: 'int' },
+    { ref: 'D3', text: '额外' },
+    { ref: 'D4', text: '10' },
+    { ref: 'D5', text: '20' },
+  )
+  const remote = writeWorkbook(dir, 'remote.xlsx', [added[0]])
+
+  const out = join(dir, 'merged.xlsx')
+  const merged = capture(['merge', '--base', base, '--local', local, '--remote', remote, '--out', out])
+  assert.equal(merged.code, EXIT.ok, merged.stderr || merged.stdout)
+  assert.match(merged.stdout, /appended 0 row\(s\) and 1 column\(s\)/)
+
+  const sheet = loadWorkbookFromPath(out).sheetsByName.get('Door')
+  assert.equal(sheet.cells.get('D1').text, 'Extra')
+  assert.equal(sheet.cells.get('D2').text, 'int')
+  assert.equal(sheet.cells.get('D3').text, '额外')
+  assert.equal(sheet.cells.get('D4').text, '10')
+  assert.equal(sheet.cells.get('D5').text, '20')
+
+  const xml = sheetXml(out)
+  assert.match(xml, /<col min="4" max="4"[^>]*\bwidth="12"/)
+  assert.match(xml, /<c r="D4"/)
+})
+
+test('merge appends a row and a column in the same pass', () => {
+  const dir = tempDir()
+  const rows = [{ key: '1001', value: '1' }, { key: '1002', value: '2' }]
+  const base = writeWorkbook(dir, 'b.xlsx', doorCells('DoorId', rows))
+  const local = writeWorkbook(dir, 'l.xlsx', doorCells('DoorId', rows))
+  const remoteSheets = doorCells('DoorId', [...rows, { key: '1003', value: '3' }])
+  remoteSheets[0].cells.push(
+    { ref: 'D1', text: 'Extra' },
+    { ref: 'D2', text: 'int' },
+    { ref: 'D3', text: '额外' },
+    { ref: 'D4', text: '10' },
+    { ref: 'D5', text: '20' },
+    { ref: 'D6', text: '30' },
+  )
+  const remote = writeWorkbook(dir, 'r.xlsx', remoteSheets)
+
+  const out = join(dir, 'merged.xlsx')
+  const merged = capture(['merge', '--base', base, '--local', local, '--remote', remote, '--out', out])
+  assert.equal(merged.code, EXIT.ok, merged.stderr || merged.stdout)
+  assert.match(merged.stdout, /appended 1 row\(s\) and 1 column\(s\)/)
+
+  const sheet = loadWorkbookFromPath(out).sheetsByName.get('Door')
+  assert.equal(sheet.cells.get('B6').text, '1003')
+  assert.equal(sheet.cells.get('D6').text, '30')
+  assert.equal(sheet.cells.get('D4').text, '10')
+})
+
+test('merge still refuses when a real conflict remains next to appends', () => {
+  const dir = tempDir()
+  const rows = [{ key: '1001', value: '1' }, { key: '1002', value: '2' }]
+  const base = writeWorkbook(dir, 'b.xlsx', doorCells('DoorId', rows))
+  const localRows = rows.map((row) => row.key === '1001' ? { ...row, value: '9' } : row)
+  const local = writeWorkbook(dir, 'l.xlsx', doorCells('DoorId', localRows))
+  const remoteRows = rows.map((row) => row.key === '1001' ? { ...row, value: '8' } : row)
+  const remote = writeWorkbook(dir, 'r.xlsx', doorCells('DoorId', [...remoteRows, { key: '1003', value: '3' }]))
+
+  const out = join(dir, 'merged.xlsx')
+  const merged = capture(['merge', '--base', base, '--local', local, '--remote', remote, '--out', out])
+  assert.equal(merged.code, EXIT.conflict)
+  assert.equal(existsSync(out), false)
+  assert.match(merged.stdout, /1001/)
+})
+
+test('--no-append keeps the old refusal for row/column additions', () => {
+  const dir = tempDir()
+  const rows = [{ key: '1001', value: '1' }]
+  const base = writeWorkbook(dir, 'b.xlsx', doorCells('DoorId', rows))
+  const local = writeWorkbook(dir, 'l.xlsx', doorCells('DoorId', rows))
+  const remote = writeWorkbook(dir, 'r.xlsx', doorCells('DoorId', [...rows, { key: '1002', value: '2' }]))
+
+  const out = join(dir, 'merged.xlsx')
+  const merged = capture([
+    'merge', '--base', base, '--local', local, '--remote', remote, '--out', out, '--no-append',
+  ])
+  assert.equal(merged.code, EXIT.structural)
+  assert.equal(existsSync(out), false)
+  assert.match(merged.stdout, /--no-append/)
+})
